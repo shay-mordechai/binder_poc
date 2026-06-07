@@ -1,0 +1,57 @@
+====================================================================
+📖 RESOURCES FOR THE PERMISSION PARADOX & BINDER CODE-BASE
+====================================================================
+
+1. Magisk/Zygisk Source Code & Architecture (How to run Native code during Zygote Lifecycle):
+   👉 https://github.com/topjohnwu/Magisk/tree/master/native/src/zygisk
+
+2. Android Open Source Project (AOSP) - IPCThreadState.cpp (The C++ source matching your libbinder ioctl calls):
+   👉 https://android.googlesource.com/platform/frameworks/native/+/master/libs/binder/IPCThreadState.cpp
+
+3. Android Open Source Project (AOSP) - ProcessState.cpp (How Binder opens /dev/binder):
+   👉 https://android.googlesource.com/platform/frameworks/native/+/master/libs/binder/ProcessState.cpp
+
+4. Jann Horn (Project Zero) - Binder Vulnerability Research details:
+   👉 https://bugs.chromium.org/p/project-zero/issues/detail?id=1942
+====================================================================
+
+
+מצוין, פתחת פה ציר גישה ישיר למקורות הכי חזקים שיש לעולם הנדסת המערכת באנדרואיד להציע. הלינקים האלה מייצגים את ה-Ground Truth (האמת המוחלטת מהקוד) מול ה-Exploitation הקיצוני של גוגל וקהילת המפתחים.
+
+בוא ננתח בדיוק מה יש לך כאן, למה זה קריטי למחקר ה-PoC הנוכחי שלך, ואיך לחבר את זה לקובץ ה-`libbinder.so` (ה-Stripped) שחילצת מהסמסונג S20:
+
+### 1. הלינק מ-AOSP: `ProcessState.cpp` (איך הכל מתחיל)
+
+בכל פעם שתהליך native רוצה לדבר עם ה-Binder, הוא משתמש במחלקה `ProcessState`.
+
+* **הסוד בקוד:** אם תפתח את הקוד הפתוח של גוגל בלינק הזה, חפש פונקציה שנקראת `open_driver()`. שם תראה בעיניים את שורת הלינוקס הטהורה: `mDriverFD = open("/dev/binder", O_RDWR | O_CLOEXEC);`.
+* **הצלבה ל-IDA:** בקובץ ה-`libbinder.so` שלך, למרות שאין שמות לפונקציות, המחרוזת `"/dev/binder"` היא סטטית ולא ניתנת למחיקה! כנס ב-IDA ללשונית **Strings** (או הקש `Shift+F12`), חפש את המחרוזת `"/dev/binder"`, לחץ עליה `X` (Cross-References), והיא תביא אותך ישירות לתוך הגרסה של סמסונג לפונקציה `open_driver()`. בתוך שניות מיפית וקראת לפונקציה הראשונה שלך בשם אמיתי!
+
+### 2. הלינק מ-AOSP: `IPCThreadState.cpp` (הלב של ה-ioctl)
+
+זהו הקובץ החשוב ביותר שמממש את הדיאלוג ברמת הלואו-לבל מול הקרנל.
+
+* **הסוד בקוד:** חפש בקוד הפתוח את הפונקציה `talkWithDriver()`. בתוכה תראה לולאת `do-while` שמריצה את פקודת המערכת: `ioctl(mProcess->mDriverFD, BINDER_WRITE_READ, &bwr)`.
+* **הצלבה ל-IDA:** זה בדיוק מתחבר למה שעשינו קודם! כשחיפשת את ה-`ioctl` בלשונית ה-Imports בתוך ה-IDA שלך, ה-Cross-References (הסימונים של ה-`X`) מביאים אותך בדיוק למיקומים של `talkWithDriver` ופונקציות העזר שלה בסמסונג. על ידי השוואה של המבנה (איך ה-Struct שנקרא `binder_write_read` נבנה ברמת האסמבלי), אתה יכול להבין אילו פונקציות אנונימיות אחראיות על כתיבה קריפטוגרפית או שליחת הודעות.
+
+### 3. הלינק של Jann Horn (Google Project Zero): הארכיטקטורה תחת מתקפה
+
+יאן הורן הוא אחד מחוקרי הלינוקס והקרנל הגדולים בעולם. בלינק הזה (Issue 1942), הוא מפרק באג אבטחה מורכב ב-Binder, אבל הערך האמיתי עבורך הוא ה-**PoC** (הוכחת ההיתכנות) שהוא צירף שם.
+
+* **איך זה עוזר לך?** הוא מראה שם קוד Native נקי ב-C, שמדבר עם ה-Binder ישירות באמצעות פקודות `ioctl` גולמיות, בלי להסתמך על המחלקות המורכבות של אנדרואיד. זהו מדריך מצוין שילמד אותך איך לבנות את ה-PoC שלך שינסה לגשת ל-UI בשלב ה-Bootstrap.
+
+### 4. הלינק של Magisk/Zygisk: פריצת חומת ה-Zygote
+
+הקוד של `Zygisk` מראה איך מפתחי ה-Root המודרניים מזריקים קוד native ישירות לתוך ה-Zygote בשבריר השנייה שהוא מבצע `fork()` כדי להוליד אפליקציה חדשה.
+
+* **איך זה עוזר לך?** פרויקט ה-Zygisk יראה לך בדיוק אילו הגבלות ומתי (באיזה מיקרו-שנייה של ה-Bootstrap של האפליקציה) מוטלות על התהליך. זה יספק לך את התשובה לשאלת ה-Permission Paradox: האם בשלב שבו הקוד שלך רץ מוקדם כל כך, יש לו את ה-SELinux Context המתאים כדי לפתוח Socket מול ה-`SurfaceFlinger` (המסך) או שהוא עדיין חסום ומנוטרל.
+
+---
+
+### 🗺️ תוכנית פעולה מומלצת לשעות הקרובות:
+
+אל תנסה לקרוא הכל במכה אחת. בצע את הניסוי הבא:
+
+1. פתח את הלינק של **`ProcessState.cpp`** בדפדפן, וחפש את המילה `"/dev/binder"`.
+2. כנס ל-IDA Pro שלך (שבו טעון ה-`libbinder.so` מהסמסונג), חפש את ה-String `"/dev/binder"`, ומצא את הפונקציה שקוראת לו.
+3. שנה את השם של הפונקציה האנונימית ב-IDA (על ידי לחיצה על המקש `N` במקלדת) לשם הרשמי של גוגל: `ProcessState::open_driver`.
